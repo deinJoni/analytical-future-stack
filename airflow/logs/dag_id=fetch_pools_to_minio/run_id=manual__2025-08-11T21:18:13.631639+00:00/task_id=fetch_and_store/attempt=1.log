@@ -1,0 +1,3 @@
+{"timestamp":"2025-08-11T21:18:24.059686","level":"info","event":"DAG bundles loaded: dags-folder","logger":"airflow.dag_processing.bundles.manager.DagBundlesManager"}
+{"timestamp":"2025-08-11T21:18:24.066013","level":"info","event":"Filling up the DagBag from /opt/airflow/dags/graph_to_minio.py","logger":"airflow.models.dagbag.DagBag"}
+{"timestamp":"2025-08-11T21:18:40.384356","level":"info","event":"Done. Returned value was: None","logger":"airflow.task.operators.airflow.providers.standard.operators.python.PythonOperator"}
