@@ -1,0 +1,14 @@
+defi_dw:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: postgres-datawarehouse
+      port: 5432
+      user: "{{ env_var('POSTGRES_USER_WAREHOUSE', 'admin') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD_WAREHOUSE', 'admin') }}"
+      dbname: "{{ env_var('POSTGRES_DB_WAREHOUSE', 'analytics_warehouse') }}"
+      schema: public            # base schema (matches +schema: bronze in dbt_project.yml)
+      threads: 4
+      keepalives_idle: 0
+      sslmode: disable

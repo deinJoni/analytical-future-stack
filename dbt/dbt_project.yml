@@ -1,0 +1,21 @@
+name: defi_dw
+version: 1.0
+profile: defi_dw               # must match your profiles.yml target name
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+models:
+  defi_dw:
+    +materialized: table       # default: tables unless overridden per model
+    # (Optional but handy)
+    +on_schema_change: append_new_columns
+
+    silver:                    # models/silver/*
+      +schema: silver          # -> goes to the "silver" schema
+      +tags: ["silver"]
+
+    gold:                      # models/gold/*
+      +schema: gold            # -> goes to the "gold" schema
+      +tags: ["gold"]

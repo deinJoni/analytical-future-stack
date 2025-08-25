@@ -1,0 +1,219 @@
+version: 2
+
+
+
+models:
+  - name: ops_subgraphs
+    description: Registry table for subgraph providers and their configuration
+    columns:
+      - name: provider_code
+        description: Short ID for the provider (e.g., 'uni-v2', 'curve', 'balancer-v2')
+        tests: [not_null, unique]
+      - name: provider_name
+        description: Friendly name for the provider
+        tests: [not_null]
+      - name: chain_id
+        description: EVM chain ID (1 = Ethereum mainnet)
+        tests: [not_null]
+      - name: subgraph_id
+        description: ID of the subgraph in the provider's API
+        tests: [not_null]
+      - name: pools_entity_hint
+        description: Optional top-level entity name for pools (e.g., 'pools', 'pairs')
+      - name: is_active
+        description: Whether this provider should be processed by DAGs
+        tests: [not_null]
+      - name: created_at
+        description: Timestamp when the record was created
+        tests: [not_null]
+      - name: updated_at
+        description: Timestamp when the record was last updated
+        tests: [not_null]
+
+  - name: pools
+    description: Base table for pools loaded from MinIO
+    columns:
+      - name: pool_id
+        tests: [not_null, unique]
+      - name: token0_symbol
+      - name: token0_address
+      - name: token1_symbol
+      - name: token1_address
+      - name: fee_tier
+      - name: created_at
+
+  # Silver Layer Tables
+  - name: silver.tokens
+    description: Raw token data ingested from various protocols
+    columns:
+      - name: network_id
+        description: Chain reference ID
+        tests: [not_null]
+      - name: address
+        description: Token contract address
+        tests: [not_null]
+      - name: symbol
+        description: Token ticker symbol
+        tests: [not_null]
+      - name: decimals
+        description: Token decimal places
+        tests: [not_null]
+      - name: src_protocol
+        description: Protocol name (uniswap, curve, balancer, etc.)
+        tests: [not_null]
+      - name: src_version
+        description: Protocol version (v2, v3, v4, etc.)
+        tests: [not_null]
+      - name: ingested_at
+        description: Timestamp when data was ingested
+        tests: [not_null]
+
+  - name: silver.pools_all
+    description: Raw pool data ingested from various protocols
+    columns:
+      - name: network_id
+        description: Chain reference ID
+        tests: [not_null]
+      - name: src_protocol
+        description: Protocol name
+        tests: [not_null]
+      - name: src_version
+        description: Protocol version
+        tests: [not_null]
+      - name: subgraph_id
+        description: Subgraph identifier used for ingestion
+        tests: [not_null]
+      - name: pool_key
+        description: Unique identifier from source (address or UID)
+        tests: [not_null]
+      - name: pool_address
+        description: Pool contract address
+        tests: [not_null]
+      - name: pool_type
+        description: Pool type (constant_product, stableswap, etc.)
+        tests: [not_null]
+      - name: fee_bps
+        description: Swap fee in basis points
+        tests: [not_null]
+      - name: token_count
+        description: Number of tokens in pool
+        tests: [not_null]
+      - name: created_at
+        description: Pool creation timestamp
+        tests: [not_null]
+
+  - name: silver.pool_tokens_all
+    description: Raw pool token composition data
+    columns:
+      - name: network_id
+        description: Chain reference ID
+        tests: [not_null]
+      - name: src_protocol
+        description: Protocol name
+        tests: [not_null]
+      - name: src_version
+        description: Protocol version
+        tests: [not_null]
+      - name: pool_key
+        description: Matches silver.pools_all.pool_key
+        tests: [not_null]
+      - name: position_index
+        description: Token order (0..N)
+        tests: [not_null]
+      - name: token_address
+        description: Token contract address
+        tests: [not_null]
+      - name: weight
+        description: Normalized weight if applicable
+
+  # Gold Layer Tables (Dimension Tables)
+  - name: gold.dim_protocol
+    description: Protocol dimension table
+    columns:
+      - name: protocol_id
+        description: Primary key for protocol
+        tests: [not_null, unique]
+      - name: name
+        description: Protocol name
+        tests: [not_null]
+      - name: major_version
+        description: Major version (v2, v3, v4, etc.)
+        tests: [not_null]
+      - name: subgraph_id
+        description: Identifier of source subgraph
+
+  - name: gold.dim_network
+    description: Network dimension table
+    columns:
+      - name: network_id
+        description: Primary key for network
+        tests: [not_null, unique]
+      - name: chain_id
+        description: EVM chain ID
+        tests: [not_null, unique]
+      - name: name
+        description: Chain name
+        tests: [not_null]
+
+  - name: gold.dim_token
+    description: Token dimension table
+    columns:
+      - name: token_id
+        description: Primary key for token
+        tests: [not_null, unique]
+      - name: network_id
+        description: Foreign key to dim_network
+        tests: [not_null]
+      - name: address
+        description: Token contract address
+        tests: [not_null]
+      - name: symbol
+        description: Token symbol
+        tests: [not_null]
+      - name: decimals
+        description: Token decimals
+        tests: [not_null]
+
+  # Gold Layer Tables (Fact Tables)
+  - name: gold.pool_core
+    description: Core pool information fact table
+    columns:
+      - name: pool_id
+        description: Primary key for pool
+        tests: [not_null, unique]
+      - name: protocol_id
+        description: Foreign key to dim_protocol
+        tests: [not_null]
+      - name: network_id
+        description: Foreign key to dim_network
+        tests: [not_null]
+      - name: pool_address
+        description: Pool contract address
+        tests: [not_null]
+      - name: pool_type
+        description: Pool type
+        tests: [not_null]
+      - name: fee_bps
+        description: Fee in basis points
+        tests: [not_null]
+      - name: token_count
+        description: Number of tokens in pool
+        tests: [not_null]
+      - name: created_at
+        description: Pool creation timestamp
+        tests: [not_null]
+
+  - name: gold.pool_tokens
+    description: Pool token composition fact table
+    columns:
+      - name: pool_id
+        description: Foreign key to pool_core
+        tests: [not_null]
+      - name: token_id
+        description: Foreign key to dim_token
+        tests: [not_null]
+      - name: position_index
+        description: Token position in pool
+        tests: [not_null]
+      - name: weight
+        description: Token weight in pool

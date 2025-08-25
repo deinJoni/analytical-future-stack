@@ -3,20 +3,16 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
-from io import BytesIO
 from typing import Any, Dict, Iterable, List, Tuple
-
-import psycopg2
-from minio import Minio
 
 from airflow import DAG
 from airflow.models.baseoperator import chain
 from airflow.operators.python import PythonOperator
-from airflow.operators.bash import BashOperator
 from airflow.datasets import Dataset
 
 
-def _get_minio_client() -> Minio:
+def _get_minio_client() -> Any:
+    from minio import Minio  # defer heavy import until runtime
     endpoint = os.getenv("MINIO_ENDPOINT", "minio:9000")
     access_key = os.getenv("MINIO_ACCESS_KEY") or os.getenv("MINIO_ROOT_USER")
     secret_key = os.getenv("MINIO_SECRET_KEY") or os.getenv("MINIO_ROOT_PASSWORD")
@@ -56,12 +52,13 @@ def _ensure_table(conn) -> None:
 
 
 def _connect_postgres():
+    import psycopg2  # defer heavy import until runtime
     return psycopg2.connect(
-        dbname=os.getenv("POSTGRES_DB"),
-        user=os.getenv("POSTGRES_USER"),
-        password=os.getenv("POSTGRES_PASSWORD"),
-        host=os.getenv("POSTGRES_HOST", "postgres"),
-        port=int(os.getenv("POSTGRES_PORT", "5432")),
+        dbname=os.getenv("POSTGRES_DB_WAREHOUSE"),
+        user=os.getenv("POSTGRES_USER_WAREHOUSE"),
+        password=os.getenv("POSTGRES_PASSWORD_WAREHOUSE"),
+        host=os.getenv("POSTGRES_HOST", "postgres-datawarehouse"),
+        port=int(os.getenv("POSTGRES_PORT_WAREHOUSE", "5432")),
     )
 
 
@@ -137,36 +134,11 @@ with DAG(
     catchup=False,
     tags=["minio", "postgres"],
 ) as dag:
-    write_dbt_profiles = BashOperator(
-        task_id="write_dbt_profiles",
-        bash_command=r'''
-set -euo pipefail
-cat > /opt/dbt/profiles.yml <<EOF
-default:
-  target: dev
-  outputs:
-    dev:
-      type: postgres
-      host: ${POSTGRES_HOST:-postgres}
-      user: ${POSTGRES_USER}
-      password: ${POSTGRES_PASSWORD}
-      port: ${POSTGRES_PORT:-5432}
-      dbname: ${POSTGRES_DB}
-      schema: public
-      threads: 4
-EOF
-''',
-    )
-
-    dbt_create_pools = BashOperator(
-        task_id="dbt_create_pools",
-        bash_command="cd /opt/dbt && DBT_PROFILES_DIR=/opt/dbt dbt run -s pools",
-    )
     load_latest = PythonOperator(
         task_id="load_latest_from_minio_to_postgres",
         python_callable=load_latest_from_minio_to_postgres_callable,
     )
 
-    chain(write_dbt_profiles, dbt_create_pools, load_latest)
+    chain(load_latest)
 
 

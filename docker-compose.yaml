@@ -69,7 +69,7 @@ x-airflow-common:
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
     # WARNING: Use _PIP_ADDITIONAL_REQUIREMENTS option ONLY for a quick checks
     # for other purpose (development, test and especially production usage) build/extend Airflow image.
-    _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-minio apache-airflow-providers-postgres psycopg2-binary}
+    _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-minio apache-airflow-providers-postgres psycopg2-binary langchain-core langchain-openai}
     # The following line can be used to set a custom config file, stored in the local config folder
     AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'
     # MinIO settings used by DAGs/tasks
@@ -81,6 +81,13 @@ x-airflow-common:
     AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "5"
     AIRFLOW__SCHEDULER__PROCESSOR_POLL_INTERVAL: "5"
     GRAPH_GATEWAY_API_KEY: ${GRAPH_GATEWAY_API_KEY}
+    POSTGRES_DB_WAREHOUSE: ${POSTGRES_DB_WAREHOUSE}
+    POSTGRES_USER_WAREHOUSE: ${POSTGRES_USER_WAREHOUSE}
+    POSTGRES_PASSWORD_WAREHOUSE: ${POSTGRES_PASSWORD_WAREHOUSE}
+    POSTGRES_HOST: postgres-datawarehouse
+    POSTGRES_PORT_WAREHOUSE: 5432
+    OPENAI_API_KEY: ${OPENAI_API_KEY}
+    OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/logs:/opt/airflow/logs
@@ -141,6 +148,10 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+      postgres-datawarehouse:
+        condition: service_healthy
+      dbt:
+        condition: service_completed_successfully
 
   airflow-scheduler:
     <<: *airflow-common
@@ -156,6 +167,8 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+      postgres-datawarehouse:
+        condition: service_healthy
 
   airflow-dag-processor:
     <<: *airflow-common
@@ -171,7 +184,8 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
-
+      postgres-datawarehouse:
+        condition: service_healthy
   airflow-worker:
     <<: *airflow-common
     command: celery worker
@@ -196,6 +210,8 @@ services:
         condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
+      postgres-datawarehouse:
+        condition: service_healthy
 
   airflow-triggerer:
     <<: *airflow-common
@@ -211,6 +227,8 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+      postgres-datawarehouse:
+        condition: service_healthy
 
   airflow-init:
     <<: *airflow-common
@@ -301,7 +319,7 @@ services:
       _AIRFLOW_WWW_USER_CREATE: 'true'
       _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
       _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
-      _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-minio apache-airflow-providers-postgres psycopg2-binary}
+      _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-minio apache-airflow-providers-postgres psycopg2-binary langchain-core langchain-openai}
     user: "0:0"
 
   airflow-cli:
@@ -393,6 +411,27 @@ services:
     depends_on:
       postgres-datawarehouse:
         condition: service_healthy
+  
+  dbt:
+    build:
+      context: ./dbt
+    image: local/dbt-postgres:latest
+    container_name: dbt
+    working_dir: /opt/dbt
+    environment:
+      DBT_PROFILES_DIR: /opt/dbt
+      POSTGRES_DB_WAREHOUSE: ${POSTGRES_DB_WAREHOUSE}
+      POSTGRES_USER_WAREHOUSE: ${POSTGRES_USER_WAREHOUSE}
+      POSTGRES_PASSWORD_WAREHOUSE: ${POSTGRES_PASSWORD_WAREHOUSE}
+    volumes:
+      - ./dbt:/opt/dbt
+    depends_on:
+      postgres-datawarehouse:
+        condition: service_healthy
+    command: ["build"]
+    restart: on-failure
+
+
 
 volumes:
   # Postgres database volume for Airflow

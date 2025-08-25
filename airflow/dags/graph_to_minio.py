@@ -6,8 +6,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 import requests
-from minio import Minio
-from minio.error import S3Error
 from io import BytesIO
 
 from airflow import DAG
@@ -83,6 +81,8 @@ def _fetch_pools_from_graph() -> List[Dict[str, Any]]:
 
 
 def _upload_to_minio(pools: List[Dict[str, Any]]) -> str:
+    from minio import Minio  # defer heavy import until runtime
+    from minio.error import S3Error  # defer heavy import until runtime
     endpoint = os.getenv("MINIO_ENDPOINT", "minio:9000")
     access_key = os.getenv("MINIO_ACCESS_KEY") or os.getenv("MINIO_ROOT_USER")
     secret_key = os.getenv("MINIO_SECRET_KEY") or os.getenv("MINIO_ROOT_PASSWORD")
