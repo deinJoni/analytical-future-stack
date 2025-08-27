@@ -112,9 +112,44 @@ The DBT layer implements a modern data warehouse with two distinct layers:
 - **Streamlit Dashboard**: http://localhost:8501
 - **Flower (Celery Monitor)**: http://localhost:5555
 
+## 🤖 Self-Healing DAG Feature
+
+The `subgraphs_to_minio.py` DAG includes an advanced AI-powered self-healing mechanism for robust data collection:
+
+### How Self-Healing Works:
+1. **Initial Query Generation**: Uses AI (LangChain + OpenAI) to generate optimized GraphQL queries based on subgraph schema introspection
+2. **Intelligent Retry Logic**:
+   - If a GraphQL query fails, the system captures the error message
+   - Feeds the error + original query + schema to AI for analysis
+   - Generates an improved query addressing the specific error
+   - Retries up to 3 times with progressively better queries
+3. **Error-Aware Improvements**: Each retry learns from the previous failure to generate more compatible queries
+
+### Self-Healing Benefits:
+- **Automatic Error Recovery**: No manual intervention needed for common GraphQL issues
+- **Schema Compatibility**: Handles varying subgraph schemas across different protocols
+- **Robust Data Collection**: Increases success rate when fetching from diverse subgraphs
+- **Cost Efficiency**: Reduces failed DAG runs and manual debugging time
+- **Detailed Logging**: Tracks all attempts and query improvements for analysis
+
+### Self-Healing Configuration:
+- Requires `OPENAI_API_KEY` environment variable for AI-powered improvements
+- Retries up to 3 times maximum with 2-second delays between attempts
+- Falls back to simple retry (without AI improvement) if LLM is unavailable
+- Maintains query structure while fixing specific field/argument issues
+
+### Example Self-Healing Flow:
+```
+Attempt 1: Query fails with "Field 'feeTier' does not exist"
+Attempt 2: AI removes feeTier field, adds delay, retries successfully
+         or
+Attempt 2: Still fails with different error, AI makes further adjustments
+Attempt 3: Final attempt with maximally compatible query
+```
+
 ## 📊 Data Pipeline
 
-### 1. Data Ingestion (`thegraph_pools_to_minio`)
+### 1. Data Ingestion (`subgraphs_to_minio`)
 
 **Purpose**: Collects liquidity pool data from multiple DeFi protocols using TheGraph API.
 

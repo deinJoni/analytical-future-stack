@@ -87,7 +87,7 @@ x-airflow-common:
     POSTGRES_HOST: postgres-datawarehouse
     POSTGRES_PORT_WAREHOUSE: 5432
     OPENAI_API_KEY: ${OPENAI_API_KEY}
-    OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5}
+    OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5-mini}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/logs:/opt/airflow/logs
