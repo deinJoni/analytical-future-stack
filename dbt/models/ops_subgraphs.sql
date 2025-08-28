@@ -35,6 +35,18 @@ select
 union all
 
 select
+    'uni-v4' as provider_code,
+    'Uniswap v4' as provider_name,
+    1 as chain_id,
+    'DiYPVdygkfjDWhbxGSqAQxwBKmfKnkWQojqeM2rkLb3G' as subgraph_id,
+    'pools' as pools_entity_hint,
+    true as is_active,
+    now() as created_at,
+    now() as updated_at
+
+union all
+
+select
     'curve' as provider_code,
     'Curve Finance' as provider_name,
     1 as chain_id,
@@ -51,6 +63,42 @@ select
     'Balancer v2' as provider_name,
     1 as chain_id,
     'C4ayEZP2yTXRAB8vSaTrgN4m9anTe9Mdm2ViyiAuV9TV' as subgraph_id,
+    'pools' as pools_entity_hint,
+    true as is_active,
+    now() as created_at,
+    now() as updated_at
+
+union all
+
+select
+    'sushi-v2' as provider_code,
+    'SushiSwap v2' as provider_name,
+    1 as chain_id,
+    'GyZ9MgVQkTWuXGMSd3LXESvpevE8S8aD3uktJh7kbVmc' as subgraph_id,
+    'pools' as pools_entity_hint,
+    true as is_active,
+    now() as created_at,
+    now() as updated_at
+
+union all
+
+select
+    'sushi-v3' as provider_code,
+    'SushiSwap v3' as provider_name,
+    1 as chain_id,
+    '5nnoU1nUFeWqtXgbpC54L9PWdpgo7Y9HYinR3uTMsfzs' as subgraph_id,
+    'pools' as pools_entity_hint,
+    true as is_active,
+    now() as created_at,
+    now() as updated_at
+
+union all
+
+select
+    'bancor-v3' as provider_code,
+    'Bancor v3' as provider_name,
+    1 as chain_id,
+    '4Q4eEMDBjYM8JGsvnWCafFB5wCu6XntmsgxsxwYSnMib' as subgraph_id,
     'pools' as pools_entity_hint,
     true as is_active,
     now() as created_at,

@@ -43,26 +43,20 @@ models:
       - name: created_at
 
   # Silver Layer Tables
-  - name: silver.tokens
+  - name: silver.tokens_all
     description: Raw token data ingested from various protocols
     columns:
       - name: network_id
         description: Chain reference ID
         tests: [not_null]
-      - name: address
+      - name: token_address
         description: Token contract address
         tests: [not_null]
-      - name: symbol
+      - name: token_symbol
         description: Token ticker symbol
         tests: [not_null]
-      - name: decimals
-        description: Token decimal places
-        tests: [not_null]
-      - name: src_protocol
-        description: Protocol name (uniswap, curve, balancer, etc.)
-        tests: [not_null]
-      - name: src_version
-        description: Protocol version (v2, v3, v4, etc.)
+      - name: token_name
+        description: Token name
         tests: [not_null]
       - name: ingested_at
         description: Timestamp when data was ingested
@@ -74,29 +68,17 @@ models:
       - name: network_id
         description: Chain reference ID
         tests: [not_null]
-      - name: src_protocol
-        description: Protocol name
+      - name: protocol_code
+        description: Protocol Code (e.g. 'uni-v2', 'curve', 'balancer-v2')
         tests: [not_null]
-      - name: src_version
-        description: Protocol version
+      - name: protocol_name
+        description: Protocol name (e.g. 'Uniswap V2', 'Curve', 'Balancer V2')
         tests: [not_null]
       - name: subgraph_id
         description: Subgraph identifier used for ingestion
         tests: [not_null]
-      - name: pool_key
-        description: Unique identifier from source (address or UID)
-        tests: [not_null]
       - name: pool_address
-        description: Pool contract address
-        tests: [not_null]
-      - name: pool_type
-        description: Pool type (constant_product, stableswap, etc.)
-        tests: [not_null]
-      - name: fee_bps
-        description: Swap fee in basis points
-        tests: [not_null]
-      - name: token_count
-        description: Number of tokens in pool
+        description: Unique identifier from source (pool address)
         tests: [not_null]
       - name: created_at
         description: Pool creation timestamp
@@ -108,23 +90,30 @@ models:
       - name: network_id
         description: Chain reference ID
         tests: [not_null]
-      - name: src_protocol
-        description: Protocol name
+      - name: protocol_code
+        description: Protocol code (e.g. 'uni-v2', 'curve', 'balancer-v2')
         tests: [not_null]
-      - name: src_version
-        description: Protocol version
+      - name: protocol_name
+        description: Protocol name (e.g. 'Uniswap V2', 'Curve', 'Balancer V2')
         tests: [not_null]
-      - name: pool_key
-        description: Matches silver.pools_all.pool_key
-        tests: [not_null]
-      - name: position_index
-        description: Token order (0..N)
+      - name: pool_address
+        description: Pool contract address
         tests: [not_null]
       - name: token_address
         description: Token contract address
         tests: [not_null]
-      - name: weight
-        description: Normalized weight if applicable
+      - name: token_symbol
+        description: Token symbol
+        tests: [not_null]
+      - name: token_name
+        description: Token name
+        tests: [not_null]
+      - name: position_index
+        description: Token position in pool
+        tests: [not_null]
+      - name: created_at
+        description: Pool creation timestamp
+        tests: [not_null]
 
   # Gold Layer Tables (Dimension Tables)
   - name: gold.dim_protocol

@@ -159,8 +159,8 @@ def _build_query_from_schema(schema_data: Dict[str, Any], hint: str, subgraph_id
         - The operation must compile against the provided schema (use only names/args that actually exist).
 
         TARGET (normalized via aliases)
-        - pools_all: pool_key (id), pool_address (if present), pool_type (if present), fee_bps (effective per-pool fee if present), token_count, created_at
-        - pool_tokens_all: pool_key, position_index, token_address, weight (if present)
+        - pools_all: pool_address, created_at
+        - pool_tokens_all: pool_address, token_address, token_symbol, token_name, position_index (if present)
 
         POOL DETECTION (schema-driven)
         1) Inspect the **Query** type from the provided schema. From its fields, choose exactly **one** list field whose element type is OBJECT/INTERFACE and appears pool-like. Do **not** invent names.
@@ -168,20 +168,14 @@ def _build_query_from_schema(schema_data: Dict[str, Any], hint: str, subgraph_id
         - has an identity (e.g., an ``id`` field), and
         - has any token relationship: an array like ``tokens``/``inputTokens``/``outputTokens``/``underlyingTokens``, or pair-style fields like ``token0`` and ``token1``.
         3) If multiple candidates match, select the one whose element type exposes the richest token information (arrays preferred over pair-style). If none match, select the list field whose element type has ``id`` and any token-like relation; if still none, pick the closest match in the schema, but never invent a name.
-
-        FIELD MAPPING (only if present in the schema)
-        - pool_key: map to the element type’s ``id``.
-        - pool_address: prefer ``address`` or ``poolAddress``; if uncertain, omit.
-        - pool_type: use a field literally named ``type`` or any single-field discriminator that exists; otherwise omit.
-        - fee_bps: map **directly** from an existing field (no math). Candidates include: ``fee``, ``feeBps``, ``feeTier``, ``swapFee``, ``protocolFee``, or nested ``fees {{ feePercentage }}`` / ``fees {{ bps }}``. If multiple exist, choose the per-POOL effective swap fee. If none exist, omit.
-        - token_count: use ``tokenCount`` if it exists; otherwise omit.
-        - created_at: prefer any timestamp-like field if it exists (e.g., ``createdAtTimestamp``, ``createdAtBlockNumber``, ``timestamp``, ``createdAt``, ``created``).
+        4) For each token-like field, we want: Token Address, Token Symbol, Token Name, Pool Address, Pool Creation Timestamp
+        5) For each pool-like field, we want: Pool Address, Pool Creation Timestamp
+        6) For each pool-token-like field, we want: Pool Address, Token Address, Token Symbol, Token Name, Position Index (if present)
 
         TOKEN SELECTION (deterministic, from schema)
         - If the element type has a **token array** (e.g., ``tokens`` or ``inputTokens``), select it as:
-        - ``pool_tokens_all: <arrayName> {{ token_address: id }}`` and include ``weight`` only if it exists on that token type.
-        - Else if it exposes **pair-style** fields (``token0``/``token1``), select both in that order and expose ``token_address: id`` for each.
-        - Only include ``position_index`` if the schema provides an explicit positional/index field. Do **not** fabricate constants.
+        - ``pool_tokens_all: <arrayName> {{ token_address: id, token_symbol: symbol, token_name: name, pool_address: id, created_at: createdAt }}``
+        - Else if it exposes **pair-style** fields (``token0``/``token1``), select both in that order and expose ``token_address: id, token_symbol: symbol, token_name: name`` for each.
 
         QUERY REQUIREMENTS (only use args that exist on the chosen root field)
         - Must be a single operation with a **single top-level list** root (the chosen Query field).
@@ -343,8 +337,8 @@ GRAPH_API_KEY = os.getenv("GRAPH_GATEWAY_API_KEY")
 DEFAULT_HEADERS = {"Authorization": f"Bearer {GRAPH_API_KEY}"} if GRAPH_API_KEY else None
 
 
-def _upload_to_minio(data, protocol_name: str) -> str:
-    """Upload data to MinIO under pools/{protocol_name}/timestamp path."""
+def _upload_to_minio(data: str, query: str, protocol_name: str) -> str:
+    """Upload data and query to MinIO under pools/{timestamp}/{protocol_name}/ structure."""
     endpoint = os.getenv("MINIO_ENDPOINT", "minio:9000")
     access_key = os.getenv("MINIO_ACCESS_KEY") or os.getenv("MINIO_ROOT_USER")
     secret_key = os.getenv("MINIO_SECRET_KEY") or os.getenv("MINIO_ROOT_PASSWORD")
@@ -368,25 +362,32 @@ def _upload_to_minio(data, protocol_name: str) -> str:
 
     now = datetime.now(timezone.utc)
     timestamp = now.strftime("%Y%m%dT%H%M%SZ")
-    object_name = f"pools/{protocol_name}/{timestamp}.json"
 
-    # Handle both raw response text and structured data
-    if isinstance(data, str):
-        # Raw response text (already JSON)
-        data_bytes = data.encode("utf-8")
-    else:
-        # Structured data (serialize to JSON)
-        data_bytes = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    # Store data
+    data_object_name = f"pools/{timestamp}/{protocol_name}/data/data.json"
+    data_bytes = data.encode("utf-8")
 
     client.put_object(
         bucket_name=MINIO_BUCKET,
-        object_name=object_name,
+        object_name=data_object_name,
         data=BytesIO(data_bytes),
         length=len(data_bytes),
         content_type="application/json",
     )
 
-    return f"s3://{MINIO_BUCKET}/{object_name}"
+    # Store query for audit purposes
+    query_object_name = f"pools/{timestamp}/{protocol_name}/query/query.graphql"
+    query_bytes = query.encode("utf-8")
+
+    client.put_object(
+        bucket_name=MINIO_BUCKET,
+        object_name=query_object_name,
+        data=BytesIO(query_bytes),
+        length=len(query_bytes),
+        content_type="text/plain",
+    )
+
+    return f"s3://{MINIO_BUCKET}/pools/{timestamp}/{protocol_name}/"
 
 MINIO_DATASET = Dataset(f"s3://{MINIO_BUCKET}/pools")
 
@@ -455,9 +456,10 @@ with DAG(
                 logging.info(f"[{provider}] Response fetched successfully on attempt {attempt}")
                 logging.info(f"[{provider}] Response size: {len(response_text)} characters")
 
-                # Return response data and provider information for storage
+                # Return response data, query, and provider information for storage
                 return {
                     "response": response_text,
+                    "query": current_query,  # Store the final query used
                     "provider_code": provider,
                     "subgraph_id": subgraph_id,
                     "provider_name": entry.get("provider_name", provider),
@@ -497,16 +499,17 @@ with DAG(
           
     @task(outlets=[MINIO_DATASET])
     def store_to_minio(fetched_data: Dict[str, Any]) -> str:
-        """Store fetched response data to MinIO under pools/{protocol_name}/timestamp."""
+        """Store fetched response data and query to MinIO under {protocol_name}/{timestamp}/ structure."""
         response_text = fetched_data["response"]
+        query_text = fetched_data["query"]
         protocol_name = fetched_data["provider_code"]
 
-        logging.info(f"[{protocol_name}] Storing response ({len(response_text)} chars) to MinIO")
+        logging.info(f"[{protocol_name}] Storing response ({len(response_text)} chars) and query ({len(query_text)} chars) to MinIO")
 
         # Upload to MinIO
-        minio_uri = _upload_to_minio(response_text, protocol_name)
+        minio_uri = _upload_to_minio(response_text, query_text, protocol_name)
 
-        logging.info(f"[{protocol_name}] Successfully stored data at: {minio_uri}")
+        logging.info(f"[{protocol_name}] Successfully stored data and query at: {minio_uri}")
         return minio_uri
 
     registry = load_registry()
