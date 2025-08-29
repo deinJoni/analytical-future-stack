@@ -7,10 +7,20 @@ import psycopg2
 import streamlit as st
 
 
-st.set_page_config(page_title="Pools Dashboard", layout="wide")
+# =============================================================================
+# CONFIGURATION & DATABASE SETUP
+# =============================================================================
+
+st.set_page_config(
+    page_title="DeFi Analytics Dashboard",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
 
 def get_db_params() -> Tuple[str, int, str, str, str]:
+    """Get database connection parameters from environment variables."""
     host = os.getenv("POSTGRES_HOST", "postgres-datawarehouse")
     port = int(os.getenv("POSTGRES_PORT", "5432"))
     dbname = os.getenv("POSTGRES_DB") or os.getenv("POSTGRES_DB_WAREHOUSE")
@@ -19,7 +29,8 @@ def get_db_params() -> Tuple[str, int, str, str, str]:
     return host, port, dbname, user, password
 
 
-def _connect_once() -> psycopg2.extensions.connection:
+def create_db_connection():
+    """Create a database connection."""
     host, port, dbname, user, password = get_db_params()
     if not all([host, port, dbname, user, password]):
         raise RuntimeError(
@@ -29,209 +40,337 @@ def _connect_once() -> psycopg2.extensions.connection:
 
 
 def wait_for_db(max_wait_seconds: int = 30) -> Optional[str]:
+    """Wait for database to be ready."""
     deadline = time.time() + max_wait_seconds
     last_error: Optional[str] = None
     while time.time() < deadline:
         try:
-            with _connect_once() as conn:
+            with create_db_connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute("SELECT 1")
                     return None
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             last_error = str(e)
             time.sleep(1.0)
     return last_error
 
 
-@st.cache_data(ttl=60)
-def load_pools() -> pd.DataFrame:
+# =============================================================================
+# DATA LOADING
+# =============================================================================
+
+@st.cache_data(ttl=300)  # Cache for 5 minutes
+def load_pools_data() -> pd.DataFrame:
+    """Load pools data from the database."""
     query = """
         SELECT
-          pool_id,
-          token0_symbol,
-          token0_address,
-          token1_symbol,
-          token1_address,
-          fee_tier,
-          created_at
+            pool_id,
+            token0_symbol,
+            token0_address,
+            token1_symbol,
+            token1_address,
+            fee_tier,
+            created_at
         FROM pools
-        ORDER BY created_at NULLS LAST, pool_id
+        ORDER BY created_at DESC NULLS LAST
     """
-    with _connect_once() as conn:
+
+    with create_db_connection() as conn:
         df = pd.read_sql(query, conn)
-    # Normalize dtypes
+
+    # Data type normalization
     if "created_at" in df.columns:
         df["created_at"] = pd.to_datetime(df["created_at"], errors="coerce")
     if "fee_tier" in df.columns:
         df["fee_tier"] = pd.to_numeric(df["fee_tier"], errors="coerce")
+
     return df
 
 
-def sidebar_filters(df: pd.DataFrame) -> dict:
-    st.sidebar.header("Filters")
+# =============================================================================
+# SIDEBAR CONTROLS
+# =============================================================================
 
-    # Token filter: build a unified token list from token0 and token1 symbols
-    token_symbols = pd.unique(
-        pd.concat([df["token0_symbol"].dropna(), df["token1_symbol"].dropna()], ignore_index=True)
+def create_sidebar(df: pd.DataFrame):
+    """Create sidebar with filters and controls."""
+    st.sidebar.title("🎛️ Controls")
+
+    # Refresh button
+    if st.sidebar.button("🔄 Refresh Data", use_container_width=True):
+        load_pools_data.clear()
+        st.rerun()
+
+    st.sidebar.divider()
+
+    # Quick stats
+    st.sidebar.subheader("📈 Quick Stats")
+    if not df.empty:
+        st.sidebar.metric("Total Pools", f"{len(df):,}")
+        unique_tokens = len(set(
+            df["token0_symbol"].dropna().tolist() +
+            df["token1_symbol"].dropna().tolist()
+        ))
+        st.sidebar.metric("Unique Tokens", f"{unique_tokens:,}")
+
+    st.sidebar.divider()
+
+    # Filters
+    st.sidebar.subheader("🔍 Filters")
+
+    # Token filter
+    all_tokens = sorted(set(
+        df["token0_symbol"].dropna().tolist() +
+        df["token1_symbol"].dropna().tolist()
+    ))
+    selected_tokens = st.sidebar.multiselect(
+        "Filter by Token",
+        options=all_tokens,
+        default=[],
+        help="Select tokens to filter pools"
     )
-    token_symbols = sorted([t for t in token_symbols if str(t).strip() != ""])
-    selected_tokens = st.sidebar.multiselect("Token symbols", options=token_symbols, default=[])
 
     # Fee tier filter
-    fee_tiers = sorted(df["fee_tier"].dropna().unique().tolist()) if "fee_tier" in df else []
-    selected_fee_tiers = st.sidebar.multiselect("Fee tiers", options=fee_tiers, default=[])
+    if "fee_tier" in df.columns and not df["fee_tier"].empty:
+        fee_tiers = sorted(df["fee_tier"].dropna().unique())
+        selected_fee_tiers = st.sidebar.multiselect(
+            "Filter by Fee Tier",
+            options=fee_tiers,
+            default=[],
+            help="Select fee tiers to filter pools"
+        )
+    else:
+        selected_fee_tiers = []
 
     # Date range filter
-    min_date = pd.to_datetime(df["created_at"].min()) if df["created_at"].notna().any() else None
-    max_date = pd.to_datetime(df["created_at"].max()) if df["created_at"].notna().any() else None
-    date_range = None
-    if min_date is not None and max_date is not None:
+    if "created_at" in df.columns and not df["created_at"].empty:
+        min_date = df["created_at"].min().date()
+        max_date = df["created_at"].max().date()
         date_range = st.sidebar.date_input(
-            "Created at range",
-            value=(min_date.date(), max_date.date()),
-            min_value=min_date.date(),
-            max_value=max_date.date(),
+            "Date Range",
+            value=(min_date, max_date),
+            min_value=min_date,
+            max_value=max_date,
+            help="Filter pools by creation date"
         )
+    else:
+        date_range = None
 
     return {
         "tokens": selected_tokens,
         "fee_tiers": selected_fee_tiers,
-        "date_range": date_range,
+        "date_range": date_range
     }
 
 
 def apply_filters(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
-    result = df.copy()
+    """Apply filters to the dataframe."""
+    filtered_df = df.copy()
 
-    tokens = filters.get("tokens") or []
-    if tokens:
-        token_mask = result["token0_symbol"].isin(tokens) | result["token1_symbol"].isin(tokens)
-        result = result[token_mask]
+    # Token filter
+    if filters["tokens"]:
+        token_mask = (
+            filtered_df["token0_symbol"].isin(filters["tokens"]) |
+            filtered_df["token1_symbol"].isin(filters["tokens"])
+        )
+        filtered_df = filtered_df[token_mask]
 
-    fee_tiers = filters.get("fee_tiers") or []
-    if fee_tiers:
-        result = result[result["fee_tier"].isin(fee_tiers)]
+    # Fee tier filter
+    if filters["fee_tiers"]:
+        filtered_df = filtered_df[filtered_df["fee_tier"].isin(filters["fee_tiers"])]
 
-    date_range = filters.get("date_range")
-    if date_range and len(date_range) == 2 and pd.api.types.is_datetime64_any_dtype(result["created_at"]):
-        # Convert chosen dates to start-of-day and start-of-next-day, matching series timezone if present
-        start_date = pd.to_datetime(date_range[0])
-        end_date = pd.to_datetime(date_range[1])
+    # Date range filter
+    if filters["date_range"] and len(filters["date_range"]) == 2:
+        start_date, end_date = filters["date_range"]
+        date_mask = (
+            (filtered_df["created_at"].dt.date >= start_date) &
+            (filtered_df["created_at"].dt.date <= end_date)
+        )
+        filtered_df = filtered_df[date_mask]
 
-        start_ts = pd.Timestamp.combine(start_date.date(), pd.Timestamp.min.time())
-        end_ts_exclusive = pd.Timestamp.combine(end_date.date(), pd.Timestamp.min.time()) + pd.Timedelta(days=1)
-
-        created_at_series = result["created_at"]
-        tz = getattr(created_at_series.dtype, "tz", None)
-        if tz is not None:
-            if start_ts.tzinfo is None:
-                start_ts = start_ts.tz_localize(tz)
-            else:
-                start_ts = start_ts.tz_convert(tz)
-            if end_ts_exclusive.tzinfo is None:
-                end_ts_exclusive = end_ts_exclusive.tz_localize(tz)
-            else:
-                end_ts_exclusive = end_ts_exclusive.tz_convert(tz)
-
-        mask = (created_at_series >= start_ts) & (created_at_series < end_ts_exclusive)
-        result = result[mask]
-
-    return result
+    return filtered_df
 
 
-def render_kpis(df: pd.DataFrame) -> None:
+# =============================================================================
+# VISUALIZATION COMPONENTS
+# =============================================================================
+
+def display_metrics(df: pd.DataFrame):
+    """Display key metrics in a nice layout."""
+    if df.empty:
+        st.warning("No data to display")
+        return
+
+    # Calculate metrics
     total_pools = len(df)
-    unique_tokens = pd.unique(
-        pd.concat([df["token0_symbol"].dropna(), df["token1_symbol"].dropna()], ignore_index=True)
-    )
-    num_unique_tokens = len([t for t in unique_tokens if str(t).strip() != ""])
 
-    top_fee = (
-        df["fee_tier"].value_counts().index[0]
-        if "fee_tier" in df and df["fee_tier"].notna().any()
-        else "—"
-    )
+    # Unique tokens
+    unique_tokens = len(set(
+        df["token0_symbol"].dropna().tolist() +
+        df["token1_symbol"].dropna().tolist()
+    ))
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Total pools", f"{total_pools:,}")
-    c2.metric("Unique tokens", f"{num_unique_tokens:,}")
-    c3.metric("Most common fee tier", f"{top_fee}")
+    # Most common fee tier
+    if "fee_tier" in df.columns and not df["fee_tier"].empty:
+        top_fee = df["fee_tier"].value_counts().index[0]
+    else:
+        top_fee = "N/A"
+
+    # Most recent pool
+    if "created_at" in df.columns and not df["created_at"].empty:
+        latest_pool = df["created_at"].max().strftime("%Y-%m-%d")
+    else:
+        latest_pool = "N/A"
+
+    # Display metrics
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("🏊 Total Pools", f"{total_pools:,}")
+    with col2:
+        st.metric("🪙 Unique Tokens", f"{unique_tokens:,}")
+    with col3:
+        st.metric("💰 Top Fee Tier", str(top_fee))
+    with col4:
+        st.metric("📅 Latest Pool", latest_pool)
 
 
-def render_charts(df: pd.DataFrame) -> None:
-    st.subheader("Fee tier distribution")
-    if "fee_tier" in df and not df.empty:
+def display_charts(df: pd.DataFrame):
+    """Display various charts and visualizations."""
+    if df.empty:
+        st.info("No data available for charts")
+        return
+
+    # Fee tier distribution
+    if "fee_tier" in df.columns and not df["fee_tier"].empty:
+        st.subheader("📊 Fee Tier Distribution")
         fee_counts = df["fee_tier"].value_counts().sort_index()
         st.bar_chart(fee_counts)
-    else:
-        st.info("No fee tier data available.")
 
-    st.subheader("Top token pairs by count")
-    if {"token0_symbol", "token1_symbol"}.issubset(df.columns) and not df.empty:
+    # Token pair popularity
+    if {"token0_symbol", "token1_symbol"}.issubset(df.columns):
+        st.subheader("🔗 Top Token Pairs")
         pairs = (
-            df.assign(pair=df["token0_symbol"].fillna("") + "/" + df["token1_symbol"].fillna(""))
-              .groupby("pair")
-              .size()
-              .sort_values(ascending=False)
-              .head(20)
+            df.assign(
+                pair=df["token0_symbol"].fillna("Unknown") + "/" +
+                     df["token1_symbol"].fillna("Unknown")
+            )
+            .groupby("pair")
+            .size()
+            .sort_values(ascending=False)
+            .head(15)
         )
         st.bar_chart(pairs)
-    else:
-        st.info("No token pair data available.")
 
-    st.subheader("Pools created over time")
-    if "created_at" in df and df["created_at"].notna().any():
-        # Build a continuous daily time series with zeros for missing days
-        tmp = df.dropna(subset=["created_at"]).copy()
-        tmp = tmp.sort_values("created_at").set_index("created_at")
-        daily_counts = tmp.resample("D").size()
-        # Ensure full continuous index (already continuous via resample) and integers
-        daily_counts = daily_counts.astype(int)
-        st.line_chart(daily_counts)
+    # Creation timeline
+    if "created_at" in df.columns and not df["created_at"].empty:
+        st.subheader("📈 Pool Creation Timeline")
 
-        st.subheader("Cumulative pools created")
-        cumulative_counts = daily_counts.cumsum()
-        st.line_chart(cumulative_counts)
-    else:
-        st.info("No creation timestamps available.")
+        # Daily counts
+        daily_data = df.dropna(subset=["created_at"]).copy()
+        daily_data = daily_data.set_index("created_at")
+        daily_counts = daily_data.resample("D").size()
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.line_chart(daily_counts)
+
+        with col2:
+            st.line_chart(daily_counts.cumsum())
 
 
-def render_table(df: pd.DataFrame) -> None:
-    st.subheader("Pools table")
-    st.dataframe(df, use_container_width=True, hide_index=True)
+def display_data_table(df: pd.DataFrame):
+    """Display the data table with pagination."""
+    if df.empty:
+        st.info("No data to display")
+        return
+
+    st.subheader("📋 Pool Details")
+
+    # Format the dataframe for display
+    display_df = df.copy()
+
+    # Format addresses for better readability
+    if "token0_address" in display_df.columns:
+        display_df["token0_address"] = display_df["token0_address"].str[:10] + "..."
+    if "token1_address" in display_df.columns:
+        display_df["token1_address"] = display_df["token1_address"].str[:10] + "..."
+
+    # Format dates
+    if "created_at" in display_df.columns:
+        display_df["created_at"] = display_df["created_at"].dt.strftime("%Y-%m-%d %H:%M")
+
+    # Display with pagination
+    st.dataframe(
+        display_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "pool_id": st.column_config.TextColumn("Pool ID", width="small"),
+            "token0_symbol": st.column_config.TextColumn("Token 0", width="small"),
+            "token0_address": st.column_config.TextColumn("Token 0 Address", width="medium"),
+            "token1_symbol": st.column_config.TextColumn("Token 1", width="small"),
+            "token1_address": st.column_config.TextColumn("Token 1 Address", width="medium"),
+            "fee_tier": st.column_config.NumberColumn("Fee Tier", format="%.4f"),
+            "created_at": st.column_config.TextColumn("Created", width="medium")
+        }
+    )
 
 
-def main() -> None:
-    st.title("Pools Dashboard")
+# =============================================================================
+# MAIN APPLICATION
+# =============================================================================
 
-    with st.sidebar:
-        st.caption("Data source: Postgres → table `pools`")
-        if st.button("Refresh data"):
-            load_pools.clear()
+def main():
+    """Main application function."""
+    st.title("📊 DeFi Analytics Dashboard")
+    st.markdown("---")
 
-    error = wait_for_db(max_wait_seconds=30)
-    if error is not None:
-        st.error(f"Could not connect to the database: {error}")
-        st.stop()
+    # Check database connection
+    with st.spinner("Connecting to database..."):
+        error = wait_for_db(30)
 
-    try:
-        df = load_pools()
-    except Exception as e:  # noqa: BLE001
-        st.error(f"Failed to query pools: {e}")
-        st.stop()
+    if error:
+        st.error(f"❌ Database connection failed: {error}")
+        st.info("💡 Make sure your database is running and environment variables are set correctly.")
+        return
+
+    # Load data
+    with st.spinner("Loading pool data..."):
+        try:
+            df = load_pools_data()
+        except Exception as e:
+            st.error(f"❌ Failed to load data: {e}")
+            return
 
     if df.empty:
-        st.warning(
-            "The `pools` table is empty or not yet populated. Run your ingestion/dbt jobs and try again."
-        )
-        st.stop()
+        st.warning("⚠️ No pool data found in the database.")
+        st.info("💡 Run your data ingestion pipelines to populate the database.")
+        return
 
-    filters = sidebar_filters(df)
-    filtered = apply_filters(df, filters)
+    # Create sidebar and get filters
+    filters = create_sidebar(df)
 
-    render_kpis(filtered)
-    render_charts(filtered)
-    render_table(filtered)
+    # Apply filters
+    filtered_df = apply_filters(df, filters)
+
+    # Display content
+    st.markdown("---")
+
+    # Metrics
+    display_metrics(filtered_df)
+
+    st.markdown("---")
+
+    # Charts
+    display_charts(filtered_df)
+
+    st.markdown("---")
+
+    # Data table
+    display_data_table(filtered_df)
+
+    # Footer
+    st.markdown("---")
+    st.caption("🔄 Data refreshes every 5 minutes | 📊 Built with Streamlit")
 
 
 if __name__ == "__main__":

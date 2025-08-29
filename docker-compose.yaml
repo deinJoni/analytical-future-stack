@@ -406,7 +406,9 @@ services:
     ports:
       - "${STREAMLIT_PORT}:8501"
     volumes:
-      - ./streamlit-app:/app
+      - ./streamlit-app/app.py:/app/app.py
+      - ./streamlit-app/requirements.txt:/app/requirements.txt
+    working_dir: /app
     command: streamlit run app.py --server.port=8501 --server.address=0.0.0.0 --server.runOnSave true
     depends_on:
       postgres-datawarehouse:
