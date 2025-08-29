@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "datamate": {
-      "url": "http://127.0.0.1:7700/sse",
-      "type": "sse",
-      "updatedAt": "2025-08-29T01:19:54.019Z"
-    }
-  }
-}
