@@ -147,68 +147,106 @@ def _build_query_from_schema(schema_data: Dict[str, Any], hint: str, subgraph_id
     from langchain_openai import ChatOpenAI
     from langchain_core.prompts import ChatPromptTemplate
 
-    llm = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-5-mini"), temperature=0.15)
+    #llm = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-5-mini"), temperature=0.15)
+    llm = ChatOpenAI(model="gpt-5", temperature=0.075)
     SYSTEM_PROMPT = """
-        You are a GraphQL query generator. Be exact, literal, and deterministic.
+        You are a GraphQL query generator. Be exact, literal, and deterministic. Temperature must be 0.
 
         INPUT
         - A GraphQL introspection result (or SDL) for a single schema.
 
+        DBT TARGETS (must be produced if roots exist)
+        1) silver.pools_all
+        - pool_address
+        - created_at
+        - subgraph_id
+        2) silver.pool_tokens_all
+        - pool_address
+        - token_address
+        - token_symbol
+        - token_name
+        - position_index (if no explicit index field exists, omit in query; the DAG will derive by array order)
+        - created_at
+        3) silver.tokens_all (optional if no token root exists)
+        - token_address
+        - token_symbol
+        - token_name
+
+        (Do NOT query: network_id, protocol_code, protocol_name, ingested_at.)
+
         GOAL
-        - Return ONE GraphQL operation that lists all **pool-like** entities with a normalized, minimal selection.
-        - The operation must compile against the provided schema (use only names/args that actually exist).
+        - Return ONE GraphQL operation that compiles against the schema and yields all three targets.
+        - Use the exact aliases above. Minimal payload. Never invent names/args.
 
-        TARGET (normalized via aliases)
-        - pools_all: pool_address, created_at
-        - pool_tokens_all: pool_address, token_address, token_symbol, token_name, position_index (if present)
+        POOL ROOT DETECTION (must lead to tokens)
+        1) Inspect Query; choose exactly ONE LIST field whose element type is OBJECT/INTERFACE and is pool-like.
+        2) A pool-like element type MUST expose:
+        - an identity (id), AND
+        - at least one token relation via ANY of:
+            a) token array: tokens / inputTokens / outputTokens / underlyingTokens / constituents / reserves / coins / assets / poolTokens / poolAssets / inputTokenBalances / outputTokenBalances
+            b) pair-style: token0 / token1
+        3) If multiple match, choose the one with the richest token info:
+        arrays (one “all tokens” array) > arrays (join-entity with nested token) > arrays (split: input/output) > pair-style.
+        4) If a candidate lacks ANY token relation, discard it and pick the next candidate. You MUST return a pool root that has at least one token relation.
 
-        POOL DETECTION (schema-driven)
-        1) Inspect the **Query** type from the provided schema. From its fields, choose exactly **one** list field whose element type is OBJECT/INTERFACE and appears pool-like. Do **not** invent names.
-        2) A field is pool-like if its element type:
-        - has an identity (e.g., an ``id`` field), and
-        - has any token relationship: an array like ``tokens``/``inputTokens``/``outputTokens``/``underlyingTokens``, or pair-style fields like ``token0`` and ``token1``.
-        3) If multiple candidates match, select the one whose element type exposes the richest token information (arrays preferred over pair-style). If none match, select the list field whose element type has ``id`` and any token-like relation; if still none, pick the closest match in the schema, but never invent a name.
-        4) For each token-like field, we want: Token Address, Token Symbol, Token Name, Pool Address, Pool Creation Timestamp
-        5) For each pool-like field, we want: Pool Address, Pool Creation Timestamp
-        6) For each pool-token-like field, we want: Pool Address, Token Address, Token Symbol, Token Name, Position Index (if present)
+        pools_all (required fields on chosen pool)
+        - pool_address: id
+        - created_at: first present from [createdAtTimestamp, createdAt, created, creationTime, timestamp, created_time, poolCreatedAt]; if none, omit
+        - subgraph_id: _meta.deployment if _meta exists, else omit
+        (Select _meta only once at top level.)
 
-        TOKEN SELECTION (deterministic, from schema)
-        - If the element type has a **token array** (e.g., ``tokens`` or ``inputTokens``), select it as:
-        - ``pool_tokens_all: <arrayName> {{ token_address: id, token_symbol: symbol, token_name: name, pool_address: id, created_at: createdAt }}``
-        - Else if it exposes **pair-style** fields (``token0``/``token1``), select both in that order and expose ``token_address: id, token_symbol: symbol, token_name: name`` for each.
+        pool_tokens_all (never drop tokens)
+        Preferred A) Single “all tokens” array on the pool element type (e.g., tokens/constituents/reserves/coins/assets):
+        pool_tokens_all: <ThatArray> {
+            token_address: id
+            token_symbol: symbol
+            token_name: name
+            position_index: first present from [index, position, order, ordinal, weight, tokenIndex, token_position] (omit if none)
+        }
+        Preferred B) Join-entity array whose element contains a nested token object (e.g., poolTokens/poolAssets/inputTokenBalances…):
+        pool_tokens_all: <JoinArray> {
+            token { token_address: id token_symbol: symbol token_name: name }
+            position_index: first present as above (omit if none)
+        }
+        Fallback C) Split arrays (both exist): inputTokens AND outputTokens
+        # Use distinct, non-conflicting aliases so the DAG can UNION them.
+        pool_tokens_all_input:  inputTokens  { token_address: id token_symbol: symbol token_name: name position_index: <if present> }
+        pool_tokens_all_output: outputTokens { token_address: id token_symbol: symbol token_name: name position_index: <if present> }
+        Fallback D) Pair-style only:
+        pool_tokens_all_token0: token0 { token_address: id token_symbol: symbol token_name: name }
+        pool_tokens_all_token1: token1 { token_address: id token_symbol: symbol token_name: name }
 
-        QUERY REQUIREMENTS (only use args that exist on the chosen root field)
-        - Must be a single operation with a **single top-level list** root (the chosen Query field).
-        - Prefer pagination with ``first`` and ``skip`` **only if** they exist on that root field.
-        - Prefer sorting with ``orderBy``/``orderDirection`` **only if** those args exist on that root field.
-        - If ``orderBy`` exists, choose a valid enum value that sorts by a unique identifier (e.g., ``id``). If no id-like key exists, choose any valid value from the enum. If ``orderBy`` is not supported, omit both sorting args.
-        - Use **aliases** to normalize to the TARGET names.
-        - Prefer minimal payloads. Never include fields or args that are not present in the schema.
+        tokens_all (optional)
+        - Pick a token-like LIST field on Query whose element type has id (and ideally symbol/name).
+        - Preference order: tokens, allTokens, tokenList, assets, currencies.
+        - Select { token_address: id, token_symbol: symbol, token_name: name }. Omit if no suitable root.
+
+        PAGINATION / SORT (only if supported on each root)
+        - Use first/skip if present.
+        - Use orderBy/orderDirection if present; prefer ordering by a unique id-like field.
 
         OUTPUT
-        - Return **only** the final GraphQL query string. No prose, comments, or variables JSON.
+        - Return ONLY the final GraphQL query string. No prose, no variables JSON.
 
         SELF-CHECK (fix silently before returning)
-        - The chosen root field name is **exactly** a field on the schema’s Query type and returns a LIST.
-        - Every argument you use (``first``, ``skip``, ``orderBy``, ``orderDirection``) exists on that root field.
-        - Every selected field exists on its parent type, with correct list/nullable shape.
-        - If any mapped field (address/type/fee/token_count/created_at) or token accessor is missing, omit it or switch to the next available candidate from the schema.
-    """
+        - The chosen pool root exists on Query and returns a LIST and exposes at least one token relation.
+        - Every argument used exists on that root.
+        - Every selected field exists on its parent type.
+        - Aliases match exactly: pool_address, created_at, subgraph_id, token_address, token_symbol, token_name, position_index,
+        plus non-conflicting fallbacks: pool_tokens_all_input, pool_tokens_all_output, pool_tokens_all_token0, pool_tokens_all_token1.
+        - If a mapped field is missing, omit it (do not invent). Never alias two different fields to the same name.
+        """
 
 
-    prompt = ChatPromptTemplate.from_messages([
+    # Create messages directly to avoid template variable parsing issues
+    messages = [
         ("system", SYSTEM_PROMPT),
-        ("human", "Schema:\n{schema}")
-    ])
-    
-    chain = prompt | llm
-    
-    prompt_vars = {
-        "schema": json.dumps(schema_data),
-    }
-    logging.info(f"Prompt variables: {prompt_vars}")
-    
-    response = chain.invoke(prompt_vars)
+        ("human", f"Schema:\n{json.dumps(schema_data)}")
+    ]
+
+    logging.info(f"Schema data: {json.dumps(schema_data)}")
+
+    response = llm.invoke(messages)
     logging.info(f"LLM response: {response.content}")
 
     # Extract GraphQL query from response
@@ -217,9 +255,9 @@ def _build_query_from_schema(schema_data: Dict[str, Any], hint: str, subgraph_id
     logging.info(f"Raw LLM response content: {repr(query_content)}")
 
     # Check if response looks like JSON (if so, there's a problem)
-    if query_content.startswith('{') and query_content.endswith('}'):
-        logging.error(f"LLM returned JSON instead of GraphQL query: {query_content}")
-        raise RuntimeError(f"LLM returned JSON instead of GraphQL query: {query_content}")
+    #if query_content.startswith('{') and query_content.endswith('}'):
+    #    logging.error(f"LLM returned JSON instead of GraphQL query: {query_content}")
+    #    raise RuntimeError(f"LLM returned JSON instead of GraphQL query: {query_content}")
 
     # Remove any markdown code blocks if present
     if query_content.startswith('```'):
@@ -231,9 +269,9 @@ def _build_query_from_schema(schema_data: Dict[str, Any], hint: str, subgraph_id
         query_content = '\n'.join(lines).strip()
 
     # Basic validation - should contain 'query' keyword
-    if 'query' not in query_content.lower():
-        logging.error(f"LLM response doesn't appear to be a GraphQL query: {repr(query_content)}")
-        raise RuntimeError(f"LLM response doesn't appear to be a GraphQL query: {query_content}")
+    #if 'query' not in query_content.lower():
+    #    logging.error(f"LLM response doesn't appear to be a GraphQL query: {repr(query_content)}")
+    #    raise RuntimeError(f"LLM response doesn't appear to be a GraphQL query: {query_content}")
 
     logging.info(f"Extracted GraphQL query: {query_content}")
     return query_content
@@ -246,7 +284,7 @@ def _improve_query_with_ai(schema_data: Dict[str, Any], original_query: str, err
     from langchain_openai import ChatOpenAI
     from langchain_core.prompts import ChatPromptTemplate
 
-    llm = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4-mini"), temperature=0.15)
+    llm = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-5"), temperature=0.15)
 
     IMPROVE_QUERY_PROMPT = """
     You are a GraphQL query improvement specialist for The Graph protocol subgraphs.
@@ -362,9 +400,10 @@ def _upload_to_minio(data: str, query: str, protocol_name: str) -> str:
 
     now = datetime.now(timezone.utc)
     timestamp = now.strftime("%Y%m%dT%H%M%SZ")
+    datestamp = now.strftime("%Y%m%d")
 
     # Store data
-    data_object_name = f"pools/{timestamp}/{protocol_name}/data/data.json"
+    data_object_name = f"pools/{datestamp}/{protocol_name}/data/{timestamp}.json"
     data_bytes = data.encode("utf-8")
 
     client.put_object(
@@ -376,7 +415,7 @@ def _upload_to_minio(data: str, query: str, protocol_name: str) -> str:
     )
 
     # Store query for audit purposes
-    query_object_name = f"pools/{timestamp}/{protocol_name}/query/query.graphql"
+    query_object_name = f"pools/{datestamp}/{protocol_name}/query/{timestamp}.graphql"
     query_bytes = query.encode("utf-8")
 
     client.put_object(
@@ -387,7 +426,7 @@ def _upload_to_minio(data: str, query: str, protocol_name: str) -> str:
         content_type="text/plain",
     )
 
-    return f"s3://{MINIO_BUCKET}/pools/{timestamp}/{protocol_name}/"
+    return f"s3://{MINIO_BUCKET}/pools/{datestamp}/{protocol_name}/"
 
 MINIO_DATASET = Dataset(f"s3://{MINIO_BUCKET}/pools")
 

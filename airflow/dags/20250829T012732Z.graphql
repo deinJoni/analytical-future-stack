@@ -1,0 +1,23 @@
+query {
+  subgraph_id: _meta {
+    deployment
+  }
+  pools_all: pools(first: 1000, skip: 0, orderBy: id, orderDirection: asc, subgraphError: deny) {
+    pool_address: id
+    pool_tokens_all_token0: token0 {
+      token_address: id
+      token_symbol: symbol
+      token_name: name
+    }
+    pool_tokens_all_token1: token1 {
+      token_address: id
+      token_symbol: symbol
+      token_name: name
+    }
+  }
+  tokens_all: tokens(first: 1000, skip: 0, orderBy: id, orderDirection: asc, subgraphError: deny) {
+    token_address: id
+    token_symbol: symbol
+    token_name: name
+  }
+}
